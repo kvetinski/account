@@ -46,11 +46,22 @@ kubectl -n account port-forward svc/jaeger 16686:16686
 kubectl -n account port-forward svc/account 8080:8080
 ```
 
-Then use `grpcurl` against `localhost:8080`.
+Then try the [gRPC examples](../docs/api.md) against `localhost:8080`.
 
 ## Make shortcuts
 
-`make k8s-up` creates or reuses the local `account` kind cluster, loads the app image, applies the manifests and runs the migration job. `make k8s-down-all` removes the cluster and its data.
+Run Make from the repository root. The targets explicitly select the `kind-account` context. To use a different local kind cluster, set `KIND_CLUSTER` consistently, for example `make k8s-up KIND_CLUSTER=account-demo`.
+
+| Lifecycle | Effect |
+| --- | --- |
+| `make k8s-up` | Create or reuse the cluster, build and load the app image, then run `k8s-start`. |
+| `make k8s-stop` | Stop the Account and observability workloads. Keep the cluster, services and PostgreSQL volume. |
+| `make k8s-start` | Reapply the manifests using the loaded image, run pending migrations and wait for the Account replicas. |
+| `make k8s-down-all` | **Delete the entire kind cluster and its data.** |
+
+Stop and migration commands fail if a migration job is active. Wait for it to finish before retrying. `make k8s-refresh` reapplies manifests and restarts the app and observability workloads, leaving PostgreSQL running.
+
+The gRPC forward binds to localhost by default. To listen on all IPv4 interfaces, use `make k8s-pf-account ACCOUNT_FORWARD_ADDRESS=0.0.0.0` only on a trusted network. The local service accepts unauthenticated plaintext calls.
 
 | Task | Target |
 | --- | --- |

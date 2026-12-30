@@ -1,7 +1,7 @@
 .PHONY: build check-demo test test-race test-integration test-up-int-down proto run run-tracing run-metrics run-observability down \
 	k8s-kind-create k8s-kind-delete k8s-load-image k8s-apply k8s-delete \
-	k8s-migrate k8s-pf-grafana k8s-pf-prometheus k8s-pf-jaeger k8s-pf-account k8s-pf-cadvisor \
-	k8s-refresh k8s-up k8s-down-all
+	k8s-migrate k8s-pf-grafana k8s-pf-prometheus k8s-pf-jaeger k8s-pf-account k8s-pf-postgres k8s-pf-cadvisor \
+	k8s-refresh k8s-up k8s-down-all k8s-stop k8s-start k8s-clear-migration
 
 build:
 	go build -o bin/account ./cmd/account
@@ -44,72 +44,94 @@ run-observability:
 down:
 	docker compose --profile tracing --profile metrics down --remove-orphans
 
+KIND_CLUSTER ?= account
+ACCOUNT_FORWARD_ADDRESS ?= localhost
+KUBECTL = kubectl --context "kind-$(KIND_CLUSTER)"
+ACCOUNT_KUBECTL = $(KUBECTL) -n account
+APP_DEPLOYMENTS := deployment/account deployment/grafana deployment/jaeger \
+	deployment/otel-collector deployment/prometheus
+
 k8s-kind-create:
-	kind create cluster --name account
+	@set -e; \
+	clusters=$$(kind get clusters); \
+	if ! printf '%s\n' "$$clusters" | grep -Fxq -- "$(KIND_CLUSTER)"; then \
+		kind create cluster --name "$(KIND_CLUSTER)"; \
+	fi
 
 k8s-kind-delete:
-	timeout 120s kind delete cluster --name account || true
+	timeout 120s kind delete cluster --name "$(KIND_CLUSTER)"
 
 k8s-load-image:
 	docker build -t account:local .
-	kind load docker-image account:local --name account
+	kind load docker-image account:local --name "$(KIND_CLUSTER)"
 
 k8s-apply:
-	timeout 60s kubectl --request-timeout=20s apply -k k8s
+	timeout 60s $(KUBECTL) --request-timeout=20s apply -k k8s
 
-k8s-refresh:
-	kubectl --request-timeout=20s apply -k k8s
-	kubectl --request-timeout=20s -n account get deployment -o name | xargs -r kubectl --request-timeout=20s -n account rollout restart
-	kubectl --request-timeout=20s -n account get statefulset -o name | xargs -r kubectl --request-timeout=20s -n account rollout restart || true
-	kubectl --request-timeout=20s -n account get daemonset -o name | xargs -r kubectl --request-timeout=20s -n account rollout restart || true
+k8s-refresh: k8s-apply
+	@set -e; \
+	for workload in $(APP_DEPLOYMENTS) daemonset/cadvisor; do \
+		$(ACCOUNT_KUBECTL) rollout restart "$$workload"; \
+	done
 
 k8s-delete:
-	timeout 40s kubectl --request-timeout=20s delete -k k8s --ignore-not-found --wait=false || true
+	timeout 40s $(KUBECTL) --request-timeout=20s delete -k k8s --ignore-not-found --wait=false
 
-k8s-migrate:
+# A second invocation must not interrupt a running schema change.
+k8s-clear-migration:
 	@set -e; \
-	if ! kubectl --request-timeout=20s -n account rollout status deployment/postgres --timeout=420s; then \
-		echo "postgres is not ready, collecting diagnostics..."; \
-		kubectl --request-timeout=20s -n account get pods -o wide || true; \
-		kubectl --request-timeout=20s -n account describe deployment/postgres || true; \
-		kubectl --request-timeout=20s -n account describe pod -l app=postgres || true; \
-		kubectl --request-timeout=20s -n account logs deploy/postgres --tail=200 || true; \
+	active=$$($(ACCOUNT_KUBECTL) get job/account-migrate --ignore-not-found -o jsonpath='{.status.active}'); \
+	if [ "$${active:-0}" -gt 0 ]; then \
+		echo "account-migrate is running. Wait for it to finish and retry." >&2; \
 		exit 1; \
 	fi
-	kubectl --request-timeout=20s -n account delete job account-migrate --ignore-not-found
-	kubectl --request-timeout=20s apply -f k8s/account/migration-job.yaml
-	kubectl --request-timeout=20s -n account wait --for=condition=complete --timeout=420s job/account-migrate
-	kubectl --request-timeout=20s -n account logs job/account-migrate
+	$(ACCOUNT_KUBECTL) delete job/account-migrate --ignore-not-found --timeout=60s
+
+k8s-migrate: k8s-clear-migration
+	@if ! $(ACCOUNT_KUBECTL) rollout status deployment/postgres --timeout=420s; then \
+		$(ACCOUNT_KUBECTL) get pods -o wide; \
+		$(ACCOUNT_KUBECTL) describe deployment/postgres; \
+		$(ACCOUNT_KUBECTL) logs deploy/postgres --tail=200; \
+		exit 1; \
+	fi
+	$(KUBECTL) apply -f k8s/account/migration-job.yaml
+	@if ! $(ACCOUNT_KUBECTL) wait --for=condition=complete --timeout=420s job/account-migrate; then \
+		$(ACCOUNT_KUBECTL) describe job/account-migrate; \
+		$(ACCOUNT_KUBECTL) logs job/account-migrate; \
+		exit 1; \
+	fi
+	$(ACCOUNT_KUBECTL) logs job/account-migrate
 
 k8s-pf-grafana:
-	kubectl -n account port-forward svc/grafana 3000:3000
+	$(ACCOUNT_KUBECTL) port-forward svc/grafana 3000:3000
 
 k8s-pf-prometheus:
-	kubectl -n account port-forward svc/prometheus 9090:9090
+	$(ACCOUNT_KUBECTL) port-forward svc/prometheus 9090:9090
 
 k8s-pf-jaeger:
-	kubectl -n account port-forward svc/jaeger 16686:16686
+	$(ACCOUNT_KUBECTL) port-forward svc/jaeger 16686:16686
 
 k8s-pf-account:
-	kubectl -n account port-forward svc/account 8080:8080
+	$(ACCOUNT_KUBECTL) port-forward --address "$(ACCOUNT_FORWARD_ADDRESS)" svc/account 8080:8080
 
 k8s-pf-cadvisor:
-	kubectl -n account port-forward svc/cadvisor 8081:8080
+	$(ACCOUNT_KUBECTL) port-forward svc/cadvisor 8081:8080
 
 k8s-pf-postgres:
-	kubectl -n account port-forward svc/postgres 5432:5432
+	$(ACCOUNT_KUBECTL) port-forward svc/postgres 5432:5432
 
-k8s-up:
-	@set -e; \
-	if ! kind get clusters | grep -qx "account"; then \
-		$(MAKE) k8s-kind-create; \
-	else \
-		echo "kind cluster 'account' already exists"; \
-	fi
+k8s-up: k8s-kind-create
 	$(MAKE) k8s-load-image
-	$(MAKE) k8s-apply
-	$(MAKE) k8s-migrate
+	$(MAKE) k8s-start
 
-k8s-down-all:
-	$(MAKE) k8s-delete
-	timeout 120s kind delete cluster --name account || true
+k8s-down-all: k8s-kind-delete
+
+# Stop only the manifest workloads. Keep the namespace, services and Postgres PVC.
+k8s-stop: k8s-clear-migration
+	$(ACCOUNT_KUBECTL) delete hpa/account daemonset/cadvisor --ignore-not-found --timeout=60s
+	$(ACCOUNT_KUBECTL) scale $(APP_DEPLOYMENTS) --replicas=0 --timeout=60s
+	$(ACCOUNT_KUBECTL) scale deployment/postgres --replicas=0 --timeout=60s
+
+k8s-start: k8s-apply
+	$(MAKE) k8s-migrate
+	$(ACCOUNT_KUBECTL) rollout status deployment/account --timeout=420s
