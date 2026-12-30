@@ -6,15 +6,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/lib/pq"
 
 	"github.com/kvetinski/account/internal/adapters/repository"
 	"github.com/kvetinski/account/internal/domain"
+	"github.com/kvetinski/account/internal/testdb"
 )
 
 type integrationSuite struct {
@@ -22,62 +21,9 @@ type integrationSuite struct {
 	repo *repository.Repository
 }
 
-func newIntegrationSuite(t *testing.T) *integrationSuite {
-	t.Helper()
-
-	uri := os.Getenv("TEST_POSTGRES_URI")
-	if uri == "" {
-		uri = "postgres://account:account@localhost:5432/account?sslmode=disable"
-	}
-
-	db, err := sql.Open("postgres", uri)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err = db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		t.Fatalf("ping db (%s): %v", uri, err)
-	}
-
-	return &integrationSuite{
-		db:   db,
-		repo: repository.NewWithMetrics(db, nil),
-	}
-}
-
-func (s *integrationSuite) close() {
-	_ = s.db.Close()
-}
-
-func (s *integrationSuite) resetSchema(t *testing.T) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	query := `
-DROP TABLE IF EXISTS accounts;
-CREATE TABLE IF NOT EXISTS accounts (
-    id UUID PRIMARY KEY,
-    nick VARCHAR(31) NOT NULL UNIQUE,
-    phone VARCHAR(20) NOT NULL UNIQUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMPTZ NULL
-);
-`
-
-	if _, err := s.db.ExecContext(ctx, query); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
-}
-
 func TestIntegrationRepositorySuite(t *testing.T) {
-	s := newIntegrationSuite(t)
-	defer s.close()
+	db := testdb.Open(t)
+	s := integrationSuite{db: db, repo: repository.New(db)}
 
 	t.Run("CreateGetUpdateDelete", s.testCreateGetUpdateDelete)
 	t.Run("CreateDuplicatePhone", s.testCreateDuplicatePhone)
@@ -86,16 +32,16 @@ func TestIntegrationRepositorySuite(t *testing.T) {
 }
 
 func (s *integrationSuite) testCreateGetUpdateDelete(t *testing.T) {
-	s.resetSchema(t)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	id := uuid.New()
-	created, err := s.repo.Create(ctx, id, "@repo_first", "+15550000101")
+	nick, phone := testdb.Nick(), testdb.Phone()
+	created, err := s.repo.Create(ctx, id, nick, phone)
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
+	testdb.CleanupAccount(t, s.db, id.String())
 	if created.ID != id {
 		t.Fatalf("expected id %s, got %s", id, created.ID)
 	}
@@ -107,18 +53,19 @@ func (s *integrationSuite) testCreateGetUpdateDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID failed: %v", err)
 	}
-	if got.Nick != "@repo_first" || got.Phone != "+15550000101" {
+	if got.Nick != nick || got.Phone != phone {
 		t.Fatalf("unexpected account from GetByID: %+v", got)
 	}
 
 	time.Sleep(5 * time.Millisecond)
 
-	updated, err := s.repo.UpdateNick(ctx, id, "@repo_second")
+	newNick := testdb.Nick()
+	updated, err := s.repo.UpdateNick(ctx, id, newNick)
 	if err != nil {
 		t.Fatalf("UpdateNick failed: %v", err)
 	}
-	if updated.Nick != "@repo_second" {
-		t.Fatalf("expected nick @repo_second, got %s", updated.Nick)
+	if updated.Nick != newNick {
+		t.Fatalf("expected nick %s, got %s", newNick, updated.Nick)
 	}
 	if !updated.UpdatedAt.After(created.UpdatedAt) {
 		t.Fatalf("expected updated_at to move forward, before=%s after=%s", created.UpdatedAt, updated.UpdatedAt)
@@ -135,35 +82,40 @@ func (s *integrationSuite) testCreateGetUpdateDelete(t *testing.T) {
 }
 
 func (s *integrationSuite) testCreateDuplicatePhone(t *testing.T) {
-	s.resetSchema(t)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if _, err := s.repo.Create(ctx, uuid.New(), "@phone_1", "+15550000102"); err != nil {
+	phone := testdb.Phone()
+	first, err := s.repo.Create(ctx, uuid.New(), testdb.Nick(), phone)
+	if err != nil {
 		t.Fatalf("first Create failed: %v", err)
 	}
 
-	_, err := s.repo.Create(ctx, uuid.New(), "@phone_2", "+15550000102")
+	testdb.CleanupAccount(t, s.db, first.ID.String())
+	second, err := s.repo.Create(ctx, uuid.New(), testdb.Nick(), phone)
+	if err == nil {
+		testdb.CleanupAccount(t, s.db, second.ID.String())
+	}
 	if !errors.Is(err, domain.ErrPhoneAlreadyExists) {
 		t.Fatalf("expected ErrPhoneAlreadyExists, got %v", err)
 	}
 }
 
 func (s *integrationSuite) testUpdateNickConflict(t *testing.T) {
-	s.resetSchema(t)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	first, err := s.repo.Create(ctx, uuid.New(), "@nick_conflict_1", "+15550000103")
+	first, err := s.repo.Create(ctx, uuid.New(), testdb.Nick(), testdb.Phone())
 	if err != nil {
 		t.Fatalf("first Create failed: %v", err)
 	}
-	second, err := s.repo.Create(ctx, uuid.New(), "@nick_conflict_2", "+15550000104")
+	testdb.CleanupAccount(t, s.db, first.ID.String())
+	second, err := s.repo.Create(ctx, uuid.New(), testdb.Nick(), testdb.Phone())
 	if err != nil {
 		t.Fatalf("second Create failed: %v", err)
 	}
+
+	testdb.CleanupAccount(t, s.db, second.ID.String())
 
 	_, err = s.repo.UpdateNick(ctx, second.ID, first.Nick)
 	if !errors.Is(err, domain.ErrNickAlreadyExists) {
@@ -172,8 +124,6 @@ func (s *integrationSuite) testUpdateNickConflict(t *testing.T) {
 }
 
 func (s *integrationSuite) testDeleteNotFound(t *testing.T) {
-	s.resetSchema(t)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

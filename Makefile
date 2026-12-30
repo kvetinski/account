@@ -1,4 +1,4 @@
-.PHONY: build test integration integration-only test-integration test-integration-only proto run run-tracing run-metrics run-observability down \
+.PHONY: build test test-integration test-up-int-down proto run run-tracing run-metrics run-observability down \
 	k8s-kind-create k8s-kind-delete k8s-load-image k8s-apply k8s-delete \
 	k8s-migrate k8s-pf-grafana k8s-pf-prometheus k8s-pf-jaeger k8s-pf-account k8s-pf-cadvisor \
 	k8s-refresh k8s-up k8s-down-all
@@ -9,21 +9,13 @@ build:
 test:
 	go test ./...
 
+INTEGRATION_TEST = go test -count=1 -tags=integration -run '^TestIntegration' ./...
+
 test-up-int-down:
-	@set -e; \
-	echo "Starting integration dependencies (db + migrate)..."; \
-	docker compose up --build -d db migrate; \
-	echo "Running integration tests..."; \
-	if TEST_POSTGRES_URI="postgres://account:account@localhost:5432/account?sslmode=disable" go test -tags=integration ./...; then \
-		echo "Integration tests passed, stopping containers..."; \
-		docker compose down -v --remove-orphans; \
-	else \
-		echo "Integration tests failed, containers are left running for debugging."; \
-		exit 1; \
-	fi
+	@sh scripts/with-test-db.sh $(INTEGRATION_TEST)
 
 test-integration:
-	TEST_POSTGRES_URI="postgres://account:account@localhost:5432/account?sslmode=disable" go test -tags=integration ./...
+	$(INTEGRATION_TEST)
 
 proto:
 	@PATH="$$PATH:$$HOME/go/bin" protoc \

@@ -6,11 +6,10 @@ Internal account service with layered architecture (`grpc adapter -> service -> 
 
 ### Local (Docker Compose)
 1. `make run-observability`
-2. `make test-integration`
-3. Open:
+2. Open:
    - Grafana: `http://localhost:3000` (`admin/admin`)
    - Jaeger: `http://localhost:16686`
-4. `make down`
+3. `docker compose --profile tracing --profile metrics down` keeps data. **`make down` deletes volumes.**
 
 ### Local (Kubernetes + kind)
 1. `make k8s-up`
@@ -30,7 +29,7 @@ Internal account service with layered architecture (`grpc adapter -> service -> 
 - Start with tracing + metrics together: `make run-observability`
 - Stop and remove containers/volumes: `make down`
 - Run tests locally: `make test`
-- Run integration tests only (requires Postgres running): `make test-integration`
+- Run integration tests against a migrated test database (requires `TEST_POSTGRES_URI`): `make test-integration`
 - Run integration full flow (up -> test -> down): `make test-up-int-down`
 
 ## Kubernetes Useful Commands:
@@ -129,10 +128,10 @@ Internal account service with layered architecture (`grpc adapter -> service -> 
 `sum(container_memory_working_set_bytes) by (name)`
 
 ## Integration Tests
-- File: `test/account_grpc_int_test.go`
-- Tests perform real gRPC calls against a test gRPC server backed by Postgres.
-- DB connection env:
-  - `TEST_POSTGRES_URI` (default: `postgres://account:account@localhost:5432/account?sslmode=disable`)
+
+Run `make test-up-int-down` with Go and Docker Compose v2. It provisions PostgreSQL 16 in its own project, waits for readiness, applies the SQL migrations and removes the test volume on exit.
+
+To reuse a migrated database named `account_test`, set `TEST_POSTGRES_URI` and run `make test-integration`. The gRPC and repository suites clean up the rows they create. They reject missing URIs and the development database.
 
 ## Kubernetes (Local)
 - Manifests: `k8s/`
