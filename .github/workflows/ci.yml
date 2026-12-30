@@ -1,0 +1,32 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Verify dependencies
+        run: |
+          go mod download
+          go mod verify
+      - name: Vet all packages including integration tests
+        run: go vet -tags=integration ./...
+      - name: Build account service
+        run: make build
+      - name: Unit tests with race detection
+        run: make test-race
+      - name: PostgreSQL and gRPC integration tests with race detection
+        run: make test-up-int-down

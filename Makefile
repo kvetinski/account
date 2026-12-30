@@ -1,4 +1,4 @@
-.PHONY: build test test-integration test-up-int-down proto run run-tracing run-metrics run-observability down \
+.PHONY: build test test-race test-integration test-up-int-down proto run run-tracing run-metrics run-observability down \
 	k8s-kind-create k8s-kind-delete k8s-load-image k8s-apply k8s-delete \
 	k8s-migrate k8s-pf-grafana k8s-pf-prometheus k8s-pf-jaeger k8s-pf-account k8s-pf-cadvisor \
 	k8s-refresh k8s-up k8s-down-all
@@ -9,7 +9,10 @@ build:
 test:
 	go test ./...
 
-INTEGRATION_TEST = go test -count=1 -tags=integration -run '^TestIntegration' ./...
+test-race:
+	go test -race -count=1 ./...
+
+INTEGRATION_TEST = go test -race -count=1 -tags=integration -run '^TestIntegration' ./...
 
 test-up-int-down:
 	@sh scripts/with-test-db.sh $(INTEGRATION_TEST)
