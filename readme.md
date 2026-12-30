@@ -70,7 +70,9 @@ The disposable target uses Docker Compose v2, a dynamic loopback port and a priv
 
 ## Further reading
 
-- [Architecture](docs/architecture.md) and [protobuf contract](proto/account/v1/account.proto)
+- [Request flow, storage and telemetry](docs/architecture.md)
+- [gRPC examples and error codes](docs/api.md) and [protobuf contract](proto/account/v1/account.proto)
+- [Database migrations and rollback rehearsal](docs/migrations.md)
 - [Optional tracing, dashboards and PromQL examples](docs/observability.md)
 - [Local Kubernetes with kind](k8s/README.md) using `make k8s-up` and `make k8s-down-all`
 
