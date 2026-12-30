@@ -1,142 +1,79 @@
 # Account Service
 
-Internal account service with layered architecture (`grpc adapter -> service -> repository -> domain`).
+A Go gRPC service for creating accounts by phone number, looking them up by UUID, changing nicknames and soft-deleting accounts. PostgreSQL enforces unique phones and nicknames. The service generates the initial nickname and retries collisions.
 
-## Runbook
+## Run locally
 
-### Local (Docker Compose)
-1. `make run-observability`
-2. Open:
-   - Grafana: `http://localhost:3000` (`admin/admin`)
-   - Jaeger: `http://localhost:16686`
-3. `docker compose --profile tracing --profile metrics down` keeps data. **`make down` deletes volumes.**
+Use Docker with Compose v2 and Make. Run the following commands from the repository root. The demo needs free loopback ports **5432** for PostgreSQL, **8080** for gRPC and **9091** for metrics. Docker builds the Go binary. The example requests use `grpcurl` and `curl`.
 
-### Local (Kubernetes + kind)
-1. `make k8s-up`
-2. `kubectl -n account get pods`
-3. In separate terminals:
-   - `make k8s-pf-grafana`
-   - `make k8s-pf-jaeger`
-4. Open:
-   - Grafana: `http://localhost:3000`
-   - Jaeger: `http://localhost:16686`
-5. `make k8s-down-all`
+```sh
+make run
+docker compose ps -a
+```
 
-## Docker Compose Useful Commands:
-- Start with Docker: `make run`
-- Start with tracing (app + otel-collector + jaeger): `make run-tracing`
-- Start with metrics (app + prometheus + grafana + cadvisor): `make run-metrics`
-- Start with tracing + metrics together: `make run-observability`
-- Stop and remove containers/volumes: `make down`
-- Run tests locally: `make test`
-- Run integration tests against a migrated test database (requires `TEST_POSTGRES_URI`): `make test-integration`
-- Run integration full flow (up -> test -> down): `make test-up-int-down`
+Wait for `db` to be healthy, `migrate` to exit with code 0 and `app` to be running. If startup fails, inspect `docker compose logs db migrate app`.
 
-## Kubernetes Useful Commands:
-- `make k8s-kind-create`: create local `kind` cluster named `account`.
-- `make k8s-load-image`: build `account:local` image and load it into the `kind` cluster.
-- `make k8s-apply`: apply all manifests from `k8s/` via kustomize.
-- `make k8s-refresh`: re-apply manifests and restart all workloads in namespace `account`.
-- `make k8s-migrate`: recreate migration job, run DB migrations, and stream migration logs.
-- `make k8s-pf-account`: port-forward account gRPC service to `localhost:8080`.
-- `make k8s-pf-grafana`: port-forward Grafana UI to `localhost:3000`.
-- `make k8s-pf-prometheus`: port-forward Prometheus UI to `localhost:9090`.
-- `make k8s-pf-jaeger`: port-forward Jaeger UI to `localhost:16686`.
-- `make k8s-pf-cadvisor`: port-forward cAdvisor to `localhost:8081`.
+### Create and read an account
 
-## Functionality
-- Create account by unique `phone` with generated unique `nick`
-- Get account by `id`
-- Update account nick
-- Delete account (soft delete)
+```sh
+grpcurl -plaintext -import-path proto -proto account/v1/account.proto \
+  -d '{"phone":"+15555550110"}' \
+  localhost:8080 account.v1.AccountService/CreateAccount
+```
 
-## Architecture
-- Diagram: `docs/architecture.md`
-- Components:
-  - `account` gRPC app
-  - `postgres` storage
-  - `otel-collector` + `jaeger` for tracing
-  - `prometheus` + `grafana` + `cadvisor` for metrics
+The response includes a generated UUID and nickname. An example response looks like this.
 
-## Account Model
-- `id` (UUID)
-- `nick` (unique, generated on create)
-- `phone` (unique)
-- `created_at`
-- `updated_at`
-- `deleted_at`
+```json
+{
+  "account": {
+    "id": "b1ee1cb4-7188-4446-85dc-5db61716d48b",
+    "nick": "@hang3tm4no",
+    "phone": "+15555550110",
+    "createdAt": "2026-12-30T06:50:18.606155Z",
+    "updatedAt": "2026-12-30T06:50:18.606155Z"
+  }
+}
+```
 
-## gRPC API
-- `account.v1.AccountService/CreateAccount`
-- `account.v1.AccountService/GetAccount`
-- `account.v1.AccountService/UpdateNick`
-- `account.v1.AccountService/DeleteAccount`
-- Proto: `proto/account/v1/account.proto`
-- Regenerate stubs: `make proto`
+Replace the example UUID with the one you received. The second command shows a request counter for each method and status.
 
-## Nick Rules
-- Must start with `@`
-- Allowed chars after `@`: letters, digits, `_`
-- Length: 3..31 total characters
+```sh
+grpcurl -plaintext -import-path proto -proto account/v1/account.proto \
+  -d '{"id":"b1ee1cb4-7188-4446-85dc-5db61716d48b"}' \
+  localhost:8080 account.v1.AccountService/GetAccount
 
-## Phone Rules
-- E.164 format: `+` and 8..15 digits total after `+`
-- Example: `+15551234567`
+curl -fsS http://localhost:9091/metrics | grep '^account_grpc_requests_total'
+```
 
-## Ports
-- gRPC server: `:8080`
-- Metrics endpoint: `:9091/metrics`
+Repeating the phone returns `AlreadyExists`, even after soft deletion. Use a fresh phone for another account. The service uses plaintext gRPC and local demo credentials. Compose publishes its ports on loopback.
 
-## Tracing
-- Jaeger UI: `http://localhost:16686`
-- Service name: `account-service`
-- Collector config: `deploy/otel-collector.yaml`
-- App exports OTLP traces to `otel-collector:4317` when `OTEL_ENABLED=true`
+### Stop or reset
 
-## Metrics
-- App metrics endpoint: `http://localhost:9091/metrics`
-- Prometheus UI: `http://localhost:9090`
-- Grafana UI: `http://localhost:3000` (`admin` / `admin`)
-- cAdvisor metrics source: `http://localhost:8081/metrics`
-- Auto-provisioned dashboard: `Account / Account Service Observability`
-- Includes gRPC, DB query, DB pool, Go runtime/process, and container metrics.
+Run `docker compose down` to stop the demo. The account will still be there after the next `make run`. Use `make down` to also stop the optional profiles.
 
-### Useful PromQL
-- gRPC RPS by method:
-`sum(rate(account_grpc_requests_total[1m])) by (method)`
-- gRPC p95 latency by method:
-`histogram_quantile(0.95, sum(rate(account_grpc_request_duration_seconds_bucket[5m])) by (le, method))`
-- DB QPS by method:
-`sum(rate(account_db_queries_total[1m])) by (method)`
-- DB p95 by method:
-`histogram_quantile(0.95, sum(rate(account_db_query_duration_seconds_bucket[5m])) by (le, method))`
-- DB pool open/in-use/idle:
-`max by (pod) (account_db_pool_open_connections)`
-`max by (pod) (account_db_pool_in_use_connections)`
-`max by (pod) (account_db_pool_idle_connections)`
-- DB pool wait count per second:
-`rate(account_db_pool_wait_count_total[1m])`
-- DB pool avg wait duration (ms):
-`1000 * rate(account_db_pool_wait_duration_seconds_total[1m]) / clamp_min(rate(account_db_pool_wait_count_total[1m]), 1e-9)`
-- Go CPU seconds:
-`rate(process_cpu_seconds_total[1m])`
-- Go memory RSS:
-`process_resident_memory_bytes`
-- Container CPU by container:
-`sum(rate(container_cpu_usage_seconds_total[1m])) by (name)`
-- Container memory working set:
-`sum(container_memory_working_set_bytes) by (name)`
+**Reset only when you want to delete local accounts.** Running `docker compose down -v` removes the PostgreSQL volume.
 
-## Integration Tests
+## Run tests
 
-Run `make test-up-int-down` with Go and Docker Compose v2. It provisions PostgreSQL 16 in its own project, waits for readiness, applies the SQL migrations and removes the test volume on exit.
+Use Go 1.24 or newer as specified in [go.mod](go.mod). Race detection also requires CGO and a C compiler. The integration suites run a separate gRPC server and connect to PostgreSQL.
 
-To reuse a migrated database named `account_test`, set `TEST_POSTGRES_URI` and run `make test-integration`. The gRPC and repository suites clean up the rows they create. They reject missing URIs and the development database.
+| Command | Scope |
+| --- | --- |
+| `make test` | Service and in-memory gRPC unit tests |
+| `make test-race` | Unit tests with Go race detection |
+| `make test-up-int-down` | Start disposable PostgreSQL 16, apply migrations, run repository and gRPC tests with race detection and remove the test project |
+| `make test-integration` | Run the same integration suites against a pre-migrated `account_test` database specified by `TEST_POSTGRES_URI` |
 
-## Kubernetes (Local)
-- Manifests: `k8s/`
-- Quick start guide: `k8s/README.md`
+The disposable target uses Docker Compose v2, a dynamic loopback port and a private volume. You can leave the demo running. The suites reject the development database and clean up their own records by UUID.
+
+[GitHub Actions](.github/workflows/ci.yml) verifies dependencies, runs vet, builds the service and runs both race-enabled suites on pushes and pull requests.
+
+## Further reading
+
+- [Architecture](docs/architecture.md) and [protobuf contract](proto/account/v1/account.proto)
+- [Optional tracing, dashboards and PromQL examples](docs/observability.md)
+- [Local Kubernetes with kind](k8s/README.md) using `make k8s-up` and `make k8s-down-all`
 
 ## License
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[MIT](LICENSE)

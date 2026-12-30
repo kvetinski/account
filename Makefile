@@ -39,7 +39,7 @@ run-observability:
 	OTEL_ENABLED=true docker compose --profile tracing --profile metrics up --build -d
 
 down:
-	docker compose --profile tracing --profile metrics down -v --remove-orphans
+	docker compose --profile tracing --profile metrics down --remove-orphans
 
 k8s-kind-create:
 	kind create cluster --name account
