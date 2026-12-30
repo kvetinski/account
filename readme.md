@@ -68,6 +68,10 @@ The disposable target uses Docker Compose v2, a dynamic loopback port and a priv
 
 [GitHub Actions](.github/workflows/ci.yml) verifies dependencies, runs vet, builds the service and runs both race-enabled suites on pushes and pull requests.
 
+### Verify the full demo
+
+With the three demo ports free, run `make check-demo`. This requires the test tools above plus `grpcurl`, `jq` and `curl`. It starts a temporary demo, creates an account, checks the RPC counter and verifies that the same account survives the integration suites and a restart. It removes its own demo volume on exit.
+
 ## Further reading
 
 - [Request flow, storage and telemetry](docs/architecture.md)
